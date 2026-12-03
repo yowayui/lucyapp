@@ -6,7 +6,7 @@
 
 <p align="center">A minimalist Android reader for manga and manhwa.</p>
 
-lucy is a native Android app built with Kotlin and Jetpack Compose. It follows the black-and-white look of the lucy web reader and adds an offline catalog, multiple chapter sources, and daily background updates.
+lucy is a native Android app built with Kotlin and Jetpack Compose. It pairs a monochrome black-and-white interface with a Tachiyomi/Keiyoushi-compatible extension runtime, built-in Webtoon and Paged readers, and daily background chapter updates.
 
 ## Download
 
@@ -18,27 +18,28 @@ Download the APK, open it, and allow installation from unknown sources when Andr
 
 ## Features
 
-- **Home**: featured carousel, daily popular ranking, and latest updates in a layout that matches the web reader
-- **Offline catalog**: browse and search about 239,000 series from the bundled catalog, even without a connection
-- **Reader**: webtoon mode with vertical scrolling or paged mode with horizontal swiping, plus automatic next chapter
-- **Library**: bookmarks, reading history, and per-chapter read markers
-- **Daily updates**: background checks for bookmarked and recently read series, with notifications
-- **Settings**: reader mode, theme, background update toggle, manual update check, and social links
-- **Languages**: filter the catalog by English or Indonesian sources; Indonesian series use Komiku, Komikindo, Kiryuu, Ikiru, and BacaKomik chapter pages
-- **Themes**: light and dark, following the system setting by default
-- **No account**: bookmarks, history, and settings stay on the device
+- **Home**: Continue Reading shelf for jumping straight back into recent extension chapters
+- **Extensions**: Browse, install, update, and manage Tachiyomi/Keiyoushi extensions from the default repo or custom repository URLs
+- **Browse & Search**: Popular, Latest, and source search per extension, plus global search across all installed sources
+- **Reader**: Webtoon mode with vertical scrolling or Paged mode with horizontal swiping, plus automatic next chapter
+- **Library**: Bookmarks, reading history, and per-chapter read markers stored locally
+- **Updates**: Background chapter checks for bookmarked and recent series, plus dedicated in-app update settings with Stable and Beta channels
+- **Networking**: Cloudflare DNS-over-HTTPS fallback, per-source rate limiting, and source-aware image loading
+- **Appearance**: Light and dark themes following the system setting by default
+- **No account**: Bookmarks, history, extensions, and settings stay on the device
 
-## About the catalog
+## About extensions
 
-The APK ships with an offline catalog of series metadata. Chapter images and pages are fetched from public sources when you open a series or chapter. The app does not host or upload manga content. Titles, images, and chapters belong to their respective owners and sites.
+lucy does not ship with a bundled manga catalog or host any content. Sources and chapters are loaded through user-installed Tachiyomi/Keiyoushi extensions. Titles, images, and chapters belong to their respective owners and sites.
 
 ## Tech stack
 
 - Kotlin and Jetpack Compose with Material 3
-- WorkManager for daily background updates
-- OkHttp and Jsoup for source requests and HTML parsing
+- Tachiyomi/Keiyoushi extension compatibility layer (QuickJS, ProtoBuf, Injekt, RxJava)
+- OkHttp 5 (with Brotli, Zstd, and DoH fallback) and Jsoup
 - Coil for image loading
-- SQLite for the bundled catalog and local user data
+- WorkManager for daily background updates
+- SQLite for local bookmarks, reading history, and read state
 
 ## License
 
