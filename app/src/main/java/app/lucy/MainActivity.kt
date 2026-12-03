@@ -1,10 +1,16 @@
 package app.lucy
 
+import android.Manifest
 import android.app.Activity
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -29,6 +35,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,13 +46,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavGraph.Companion.findStartDestination
-import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import androidx.navigation.navArgument
 import androidx.core.view.WindowCompat
+import app.lucy.data.extension.ExtensionManager
 import app.lucy.ui.components.AppUpdate
 import app.lucy.ui.components.AppUpdateChecker
 import app.lucy.ui.components.AppUpdateNotifier
@@ -55,15 +61,19 @@ import app.lucy.ui.components.UpdateChannel
 import app.lucy.ui.components.UpdateCheckResult
 import app.lucy.ui.components.UpdateDialog
 import app.lucy.ui.screens.BrowseScreen
+import app.lucy.ui.screens.ExtensionsScreen
 import app.lucy.ui.screens.HomeScreen
 import app.lucy.ui.screens.LibraryScreen
-import app.lucy.ui.screens.ReaderScreen
 import app.lucy.ui.screens.SearchScreen
-import app.lucy.ui.screens.SeriesScreen
 import app.lucy.ui.screens.SettingsScreen
+import app.lucy.ui.screens.SourceExplorerScreen
 import app.lucy.ui.theme.LucyTheme
-import java.net.URLDecoder
-import java.net.URLEncoder
+import eu.kanade.tachiyomi.source.CatalogueSource
+import eu.kanade.tachiyomi.source.model.SChapter
+import eu.kanade.tachiyomi.source.model.SManga
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 sealed class Screen(val route: String, val title: String, val icon: ImageVector) {
     data object Home : Screen("home", "Home", Icons.Default.Home)
@@ -78,8 +88,17 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         val app = application as LucyApp
-        val catalogDb = app.catalogDb
         val userDb = app.userDb
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+            userDb.getSetting("notif_perm_requested", "false") != "true"
+        ) {
+            userDb.setSetting("notif_perm_requested", "true")
+            registerForActivityResult(ActivityResultContracts.RequestPermission()) {}.launch(
+                Manifest.permission.POST_NOTIFICATIONS
+            )
+        }
 
         setContent {
             var themeMode by remember { mutableStateOf(userDb.getSetting("theme", "system")) }
@@ -141,15 +160,72 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
+                val scope = rememberCoroutineScope()
                 val showBottomBar = currentRoute in navItems.map { it.route }
-                val isReaderRoute = currentRoute?.startsWith("reader/") == true
+                val isFullscreenRoute = currentRoute == "source_explorer" ||
+                    currentRoute == "extensions"
+                var activeExtensionSource by remember { mutableStateOf<CatalogueSource?>(null) }
+                var activeExtensionManga by remember { mutableStateOf<SManga?>(null) }
+                var activeExtensionChapter by remember { mutableStateOf<SChapter?>(null) }
                 val motionScheme = MaterialTheme.motionScheme
 
+                fun openBrowseTab() {
+                    navController.navigate(Screen.Browse.route) {
+                        popUpTo(navController.graph.findStartDestination().id) {
+                            saveState = true
+                        }
+                        launchSingleTop = true
+                        restoreState = true
+                    }
+                }
+
+                fun openExtTarget(seriesSlug: String, chapterUrl: String? = null) {
+                    val parsed = ExtensionManager.parseExtSeriesSlug(seriesSlug) ?: return
+                    val (sourceId, mangaUrl) = parsed
+                    scope.launch {
+                        val src = ExtensionManager.findSourceById(context, sourceId)
+                        if (src == null) {
+                            Toast.makeText(context, "Extension not installed", Toast.LENGTH_SHORT).show()
+                            return@launch
+                        }
+                        val (bmTitle, bmThumb, histItem) = withContext(Dispatchers.IO) {
+                            val hist = userDb.getLastRead(seriesSlug)
+                            val bm = if (hist == null) userDb.getBookmarks().find { it.slug == seriesSlug } else null
+                            Triple(hist?.title ?: bm?.title.orEmpty(), hist?.thumb ?: bm?.thumb, hist)
+                        }
+                        val manga = SManga.create().apply {
+                            url = mangaUrl
+                            title = bmTitle
+                            thumbnail_url = bmThumb
+                        }
+                        val chapter = if (chapterUrl != null) {
+                            SChapter.create().apply {
+                                url = chapterUrl
+                                name = histItem?.chapterTitle ?: "Chapter"
+                            }
+                        } else null
+
+                        activeExtensionSource = src
+                        activeExtensionManga = manga
+                        activeExtensionChapter = chapter
+                        navController.navigate("source_explorer")
+                    }
+                }
+
+                fun openSeries(slug: String) {
+                    if (slug.startsWith("ext|")) {
+                        openExtTarget(slug)
+                    } else {
+                        Toast.makeText(context, "Legacy catalog removed. Search in Extensions.", Toast.LENGTH_SHORT).show()
+                    }
+                }
+
                 fun openReader(seriesSlug: String, chapterSlug: String, chapterNum: String) {
-                    val encSeries = URLEncoder.encode(seriesSlug, "UTF-8")
-                    val encChSlug = URLEncoder.encode(chapterSlug, "UTF-8")
-                    val encChNum = URLEncoder.encode(chapterNum, "UTF-8")
-                    navController.navigate("reader/$encSeries/$encChSlug/$encChNum")
+                    if (seriesSlug.startsWith("ext|")) {
+                        openExtTarget(seriesSlug, chapterSlug)
+                    } else {
+                        Toast.makeText(context, "Legacy catalog removed. Search in Extensions.", Toast.LENGTH_SHORT).show()
+                    }
                 }
 
                 Scaffold(
@@ -174,7 +250,7 @@ class MainActivity : ComponentActivity() {
                     }
                 ) { innerPadding ->
                     Box(
-                        modifier = if (isReaderRoute) {
+                        modifier = if (isFullscreenRoute) {
                             Modifier.fillMaxSize()
                         } else {
                             Modifier.fillMaxSize().padding(innerPadding)
@@ -207,45 +283,55 @@ class MainActivity : ComponentActivity() {
                         ) {
                             composable(Screen.Home.route) {
                                 HomeScreen(
-                                    catalogDb = catalogDb,
                                     userDb = userDb,
-                                    onMangaClick = { slug ->
-                                        navController.navigate("series/$slug")
-                                    },
                                     onHistoryClick = { sSlug, cSlug, cNum ->
                                         openReader(sSlug, cSlug, cNum)
                                     },
                                     onSettingsClick = {
                                         navController.navigate("settings")
-                                    }
+                                    },
+                                    onOpenBrowse = { openBrowseTab() }
                                 )
                             }
 
                             composable(Screen.Search.route) {
                                 SearchScreen(
-                                    catalogDb = catalogDb,
-                                    onMangaClick = { slug ->
-                                        navController.navigate("series/$slug")
-                                    }
+                                    onMangaClick = { slug -> openSeries(slug) },
+                                    onOpenBrowse = { openBrowseTab() }
                                 )
                             }
 
                             composable(Screen.Browse.route) {
                                 BrowseScreen(
-                                    catalogDb = catalogDb,
-                                    onMangaClick = { slug ->
-                                        navController.navigate("series/$slug")
+                                    onOpenSource = { source ->
+                                        activeExtensionSource = source
+                                        activeExtensionManga = null
+                                        activeExtensionChapter = null
+                                        navController.navigate("source_explorer")
                                     }
                                 )
                             }
 
+                            composable("source_explorer") {
+                                val src = activeExtensionSource
+                                if (src != null) {
+                                    SourceExplorerScreen(
+                                        source = src,
+                                        initialManga = activeExtensionManga,
+                                        initialChapter = activeExtensionChapter,
+                                        onBack = { navController.popBackStack() }
+                                    )
+                                } else {
+                                    LaunchedEffect(Unit) {
+                                        navController.popBackStack()
+                                    }
+                                }
+                            }
+
                             composable(Screen.Library.route) {
                                 LibraryScreen(
-                                    catalogDb = catalogDb,
                                     userDb = userDb,
-                                    onMangaClick = { slug ->
-                                        navController.navigate("series/$slug")
-                                    },
+                                    onMangaClick = { slug -> openSeries(slug) },
                                     onHistoryClick = { sSlug, cSlug, cNum ->
                                         openReader(sSlug, cSlug, cNum)
                                     }
@@ -257,44 +343,13 @@ class MainActivity : ComponentActivity() {
                                     userDb = userDb,
                                     currentTheme = themeMode,
                                     onThemeChange = { next -> themeMode = next },
-                                    onBackClick = { navController.popBackStack() }
-                                )
-                            }
-
-                            composable(
-                                route = "series/{slug}",
-                                arguments = listOf(navArgument("slug") { type = NavType.StringType })
-                            ) { backStackEntry ->
-                                val slug = backStackEntry.arguments?.getString("slug").orEmpty()
-                                SeriesScreen(
-                                    slug = slug,
-                                    catalogDb = catalogDb,
-                                    userDb = userDb,
                                     onBackClick = { navController.popBackStack() },
-                                    onChapterClick = { ch ->
-                                        openReader(slug, ch.slug, ch.number)
-                                    }
+                                    onOpenExtensions = { navController.navigate("extensions") }
                                 )
                             }
 
-                            composable(
-                                route = "reader/{seriesSlug}/{chapterSlug}/{chapterNum}",
-                                arguments = listOf(
-                                    navArgument("seriesSlug") { type = NavType.StringType },
-                                    navArgument("chapterSlug") { type = NavType.StringType },
-                                    navArgument("chapterNum") { type = NavType.StringType }
-                                )
-                            ) { backStackEntry ->
-                                val sSlug = URLDecoder.decode(backStackEntry.arguments?.getString("seriesSlug").orEmpty(), "UTF-8")
-                                val cSlug = URLDecoder.decode(backStackEntry.arguments?.getString("chapterSlug").orEmpty(), "UTF-8")
-                                val cNum = URLDecoder.decode(backStackEntry.arguments?.getString("chapterNum").orEmpty(), "UTF-8")
-
-                                ReaderScreen(
-                                    seriesSlug = sSlug,
-                                    chapterSlug = cSlug,
-                                    chapterNum = cNum,
-                                    catalogDb = catalogDb,
-                                    userDb = userDb,
+                            composable("extensions") {
+                                ExtensionsScreen(
                                     onBackClick = { navController.popBackStack() }
                                 )
                             }

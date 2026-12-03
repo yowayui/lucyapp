@@ -13,9 +13,10 @@ import androidx.core.content.ContextCompat
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import app.lucy.MainActivity
-import app.lucy.data.db.CatalogDatabase
 import app.lucy.data.db.UserDatabase
-import app.lucy.data.source.ChapterLoader
+import app.lucy.data.extension.ExtensionManager
+import app.lucy.data.model.Chapter
+import eu.kanade.tachiyomi.source.model.SManga
 import kotlinx.coroutines.delay
 
 class ChapterUpdateWorker(
@@ -30,7 +31,6 @@ class ChapterUpdateWorker(
 
     override suspend fun doWork(): Result {
         val userDb = UserDatabase.getInstance(context)
-        val catalogDb = CatalogDatabase.getInstance(context)
 
         val enabled = userDb.getSetting("daily_update_enabled", "true") == "true"
         if (!enabled) {
@@ -38,47 +38,58 @@ class ChapterUpdateWorker(
         }
 
         val slugsToCheck = userDb.getSeriesToCheck(limit = 40)
+            .filter { it.startsWith("ext|") }
         if (slugsToCheck.isEmpty()) {
             userDb.setSetting("last_auto_update_time", System.currentTimeMillis().toString())
             return Result.success()
         }
 
+        val bookmarksBySlug = userDb.getBookmarks().associateBy { it.slug }
         val updatedSeries = mutableListOf<String>()
 
         for (slug in slugsToCheck) {
-            val item = catalogDb.getBySlug(slug) ?: continue
-            if (item.isNsfw) {
-                userDb.markSeriesChecked(slug, 0)
-                continue
-            }
+            val parsed = ExtensionManager.parseExtSeriesSlug(slug) ?: continue
+            val (sourceId, mangaUrl) = parsed
+            val source = ExtensionManager.findSourceById(context, sourceId) ?: continue
 
             try {
-                val baseChs = catalogDb.getChapters(slug)
-                val extraChs = userDb.getExtraChapters(slug)
-                val currentMax = (baseChs + extraChs).mapNotNull { it.number.toFloatOrNull() }.maxOrNull() ?: 0f
-                val liveChapters = ChapterLoader.fetchLiveChapters(
-                    group = item.sourceGroup,
-                    type = item.type,
-                    seriesSlug = item.slug,
-                    seriesTitle = item.title,
-                    englishName = item.englishName,
-                    nativeName = item.nativeName,
-                    currentMaxChapter = currentMax
-                )
+                val manga = SManga.create().apply { url = mangaUrl }
+                val live = source.getMangaUpdate(
+                    manga = manga,
+                    chapters = emptyList(),
+                    fetchDetails = false,
+                    fetchChapters = true
+                ).chapters
+                if (live.isEmpty()) {
+                    userDb.markSeriesChecked(slug, 0)
+                    continue
+                }
 
-                if (liveChapters.isNotEmpty()) {
-                    val existingNums = (baseChs + extraChs).map { it.number.toFloatOrNull() ?: it.number }.toSet()
-                    val newChapters = liveChapters.filter { !existingNums.contains(it.number.toFloatOrNull() ?: it.number) }
+                val mapped = live.map { ch ->
+                    Chapter(
+                        title = ch.name,
+                        slug = ch.url,
+                        number = ch.chapter_number.toString()
+                    )
+                }
 
+                val known = userDb.getExtraChapters(slug)
+                if (known.isEmpty()) {
+                    userDb.replaceExtraChapters(slug, mapped)
+                    userDb.markSeriesChecked(slug, 0)
+                } else {
+                    val knownUrls = known.map { it.slug }.toSet()
+                    val newChapters = mapped.filter { it.slug !in knownUrls }
                     if (newChapters.isNotEmpty()) {
                         userDb.saveExtraChapters(slug, newChapters)
-                        updatedSeries.add(item.title)
+                        val title = userDb.getLastRead(slug)?.title
+                            ?: bookmarksBySlug[slug]?.title
+                            ?: mangaUrl
+                        updatedSeries.add(title)
                         userDb.markSeriesChecked(slug, newChapters.size)
                     } else {
                         userDb.markSeriesChecked(slug, 0)
                     }
-                } else {
-                    userDb.markSeriesChecked(slug, 0)
                 }
             } catch (_: Exception) {
                 // Ignore transient errors per series and continue

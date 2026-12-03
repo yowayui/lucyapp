@@ -44,12 +44,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.lucy.data.db.CatalogDatabase
 import app.lucy.data.db.UserDatabase
-import app.lucy.data.model.BookmarkItem
 import app.lucy.data.model.HistoryItem
 import app.lucy.data.model.MangaItem
-import app.lucy.data.source.CoverResolver
 import app.lucy.ui.components.MangaCard
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
@@ -57,7 +54,6 @@ import kotlinx.coroutines.withContext
 
 @Composable
 fun LibraryScreen(
-    catalogDb: CatalogDatabase,
     userDb: UserDatabase,
     onMangaClick: (String) -> Unit,
     onHistoryClick: (seriesSlug: String, chapterSlug: String, chapterNum: String) -> Unit
@@ -69,8 +65,26 @@ fun LibraryScreen(
     LaunchedEffect(selectedTab) {
         withContext(Dispatchers.IO) {
             val rawBookmarks = userDb.getBookmarks()
-            val loadedManga = rawBookmarks.mapNotNull { catalogDb.getBySlug(it.slug) }
-            bookmarks = loadedManga
+            bookmarks = rawBookmarks.map { bm ->
+                MangaItem(
+                    slug = bm.slug,
+                    title = bm.title,
+                    englishName = null,
+                    nativeName = null,
+                    type = bm.lastChapter.ifBlank { "Manga" },
+                    country = "",
+                    thumb = bm.thumb,
+                    score = null,
+                    status = "",
+                    description = null,
+                    authors = null,
+                    genres = null,
+                    chapterCount = 0,
+                    latestChapter = bm.lastChapter,
+                    sourceGroup = "",
+                    isNsfw = false
+                )
+            }
             history = userDb.getHistory()
         }
     }
@@ -141,7 +155,7 @@ fun LibraryScreen(
                     modifier = Modifier.fillMaxSize()
                 ) {
                     items(history) { item ->
-                        val cover = CoverResolver.resolve(item.slug, item.thumb)
+                        val cover = item.thumb
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()

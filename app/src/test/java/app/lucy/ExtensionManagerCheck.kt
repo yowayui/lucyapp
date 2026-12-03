@@ -1,0 +1,53 @@
+package app.lucy
+
+import app.lucy.data.extension.ExtensionManager
+import eu.kanade.tachiyomi.source.model.FilterList
+import eu.kanade.tachiyomi.source.model.MangasPage
+import eu.kanade.tachiyomi.source.model.Page
+import eu.kanade.tachiyomi.source.model.SChapter
+import eu.kanade.tachiyomi.source.model.SManga
+import eu.kanade.tachiyomi.source.model.UpdateStrategy
+import org.junit.Test
+
+class ExtensionManagerCheck {
+    @Test
+    fun verifySourceModelsContract() {
+        val manga = SManga.create().apply {
+            url = "/manga/one-piece"
+            title = "One Piece"
+            genre = "Action, Adventure, Comedy"
+            status = SManga.ONGOING
+            update_strategy = UpdateStrategy.ALWAYS_UPDATE
+        }
+        check(manga.title == "One Piece") { "Title mismatch" }
+        check(manga.getGenres() == listOf("Action", "Adventure", "Comedy")) { "Genre parsing mismatch" }
+
+        val copy = manga.copy()
+        check(copy.title == manga.title && copy.url == manga.url) { "Manga copy contract failed" }
+
+        val chapter = SChapter.create().apply {
+            url = "/manga/one-piece/chapter-1"
+            name = "Chapter 1"
+            chapter_number = 1.0f
+        }
+        check(chapter.chapter_number == 1.0f) { "Chapter number mismatch" }
+
+        val page = Page(index = 0, url = "https://example.com/page1", imageUrl = "https://example.com/page1.jpg")
+        check(page.number == 1) { "Page number 1-based indexing failed" }
+
+        val mangasPage = MangasPage(listOf(manga), false)
+        val (mangas, hasNext) = mangasPage
+        check(mangas.size == 1 && !hasNext) { "MangasPage destructuring failed" }
+
+        val filterList = FilterList()
+        check(filterList.isEmpty()) { "Empty FilterList check failed" }
+    }
+
+    @Test
+    fun verifyExtSlugRoundTrip() {
+        val slug = ExtensionManager.extSeriesSlug(123456789L, "/manga/solo|leveling")
+        val parsed = ExtensionManager.parseExtSeriesSlug(slug)
+        check(parsed == (123456789L to "/manga/solo|leveling")) { "Slug round-trip failed: $parsed" }
+        check(ExtensionManager.parseExtSeriesSlug("regular-slug") == null) { "Non-ext slug should return null" }
+    }
+}

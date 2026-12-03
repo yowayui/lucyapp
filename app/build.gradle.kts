@@ -11,11 +11,13 @@ android {
         applicationId = "app.lucy"
         minSdk = 24
         targetSdk = 35
-        versionCode = 21
-        versionName = "2.0.1"
+        versionCode = 30
+        versionName = "3.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
+
+    testBuildType = (findProperty("testBuildType") as? String) ?: "debug"
 
     buildTypes {
         release {
@@ -26,6 +28,12 @@ android {
                 "proguard-rules.pro"
             )
             signingConfig = signingConfigs.getByName("debug")
+        }
+        create("staging") {
+            initWith(getByName("release"))
+            isDebuggable = true
+            testProguardFiles("proguard-rules.pro")
+            matchingFallbacks += listOf("release")
         }
         debug {
             applicationIdSuffix = ".debug"
@@ -67,10 +75,26 @@ dependencies {
     // Image loading
     implementation("io.coil-kt:coil-compose:2.7.0")
 
-    // Networking & HTML scraping (MangaPill, Dojing, Shiro, MangaDex)
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("org.jsoup:jsoup:1.18.1")
+    // Networking & HTML scraping
+    implementation("com.squareup.okhttp3:okhttp:5.5.1")
+    implementation("com.squareup.okhttp3:okhttp-brotli:5.5.1")
+    implementation("com.squareup.okhttp3:okhttp-zstd:5.5.1")
+    implementation("org.jsoup:jsoup:1.22.2")
 
+    // Extension bridge dependencies (Keiyoushi extensions-lib / Mihon compatibility)
+    implementation("com.github.null2264.injekt:injekt-core:4135455a2a")
+    implementation("io.reactivex:rxjava:1.3.8")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json-okio:1.11.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-protobuf:1.11.0")
+    implementation("com.github.zhanghai.quickjs-java:quickjs-android:547f5b1597")
+    implementation("androidx.preference:preference-ktx:1.2.1")
+
+    testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }

@@ -1,5 +1,8 @@
 package app.lucy.data.model
 
+import androidx.compose.runtime.Immutable
+
+@Immutable
 data class MangaItem(
     val slug: String,
     val title: String,
@@ -19,12 +22,14 @@ data class MangaItem(
     val isNsfw: Boolean
 )
 
+@Immutable
 data class Chapter(
     val title: String,
     val slug: String,
     val number: String
 )
 
+@Immutable
 data class BookmarkItem(
     val slug: String,
     val title: String,
@@ -33,6 +38,7 @@ data class BookmarkItem(
     val updatedAt: Long
 )
 
+@Immutable
 data class HistoryItem(
     val slug: String,
     val title: String,

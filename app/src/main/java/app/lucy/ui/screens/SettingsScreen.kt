@@ -29,6 +29,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Warning
@@ -120,7 +121,8 @@ fun SettingsScreen(
     userDb: UserDatabase,
     currentTheme: String,
     onThemeChange: (String) -> Unit,
-    onBackClick: () -> Unit
+    onBackClick: () -> Unit,
+    onOpenExtensions: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -292,6 +294,13 @@ fun SettingsScreen(
                                 title = "Connect",
                                 subtitle = "Instagram and email",
                                 onClick = { page = "connect" }
+                            )
+                            SettingsDivider(dividerColor)
+                            SettingsRow(
+                                icon = Icons.Filled.Explore,
+                                title = "Extensions",
+                                subtitle = "Keiyoushi extension host & live sources",
+                                onClick = { onOpenExtensions() }
                             )
                         }
                     }
