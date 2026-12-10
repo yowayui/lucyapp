@@ -1,6 +1,7 @@
 package app.lucy
 
 import app.lucy.data.extension.ExtensionManager
+import app.lucy.ui.screens.resolveChapterFromList
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.MangasPage
 import eu.kanade.tachiyomi.source.model.Page
@@ -49,5 +50,18 @@ class ExtensionManagerCheck {
         val parsed = ExtensionManager.parseExtSeriesSlug(slug)
         check(parsed == (123456789L to "/manga/solo|leveling")) { "Slug round-trip failed: $parsed" }
         check(ExtensionManager.parseExtSeriesSlug("regular-slug") == null) { "Non-ext slug should return null" }
+    }
+
+    @Test
+    fun verifyResolveChapterFromList() {
+        val fresh1 = SChapter.create().apply { url = "/new-1"; name = "Chapter 1"; chapter_number = 1f }
+        val fresh2 = SChapter.create().apply { url = "/new-2"; name = "Chapter 2"; chapter_number = 2f }
+        val chapters = listOf(fresh1, fresh2)
+
+        val byUrl = SChapter.create().apply { url = "/new-2"; name = "Old Title" }
+        check(resolveChapterFromList(chapters, byUrl) === fresh2) { "Expected exact URL match" }
+
+        val byNameAfterUrlRotation = SChapter.create().apply { url = "/stale-1"; name = "Chapter 1" }
+        check(resolveChapterFromList(chapters, byNameAfterUrlRotation) === fresh1) { "Expected name fallback after URL rotation" }
     }
 }
