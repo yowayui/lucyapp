@@ -31,6 +31,8 @@ object NetworkClient {
         "cdn.mkissa.net" to listOf(InetAddress.getByName("172.67.187.90"), InetAddress.getByName("104.21.56.175")),
         "doujinku.org" to listOf(InetAddress.getByName("104.21.75.106"), InetAddress.getByName("172.67.221.88")),
         "komikdewasa.art" to listOf(InetAddress.getByName("104.21.76.105"), InetAddress.getByName("172.67.193.15")),
+        "komikdewasa.mom" to listOf(InetAddress.getByName("104.21.65.164"), InetAddress.getByName("172.67.164.237")),
+        "www.komikdewasa.mom" to listOf(InetAddress.getByName("104.21.65.164"), InetAddress.getByName("172.67.164.237")),
         "warungkomikcdn.icu" to listOf(InetAddress.getByName("104.21.67.240"), InetAddress.getByName("172.67.182.250")),
         "warungkomik.icu" to listOf(InetAddress.getByName("104.21.67.240"), InetAddress.getByName("172.67.182.250")),
         "wp.youtube-anime.com" to listOf(InetAddress.getByName("104.21.86.174"), InetAddress.getByName("172.67.223.73")),
@@ -52,7 +54,16 @@ object NetworkClient {
     )
 
     private val BLOCKED_IPS = setOf("202.3.218.139", "180.131.144.144", "180.131.144.145", "36.86.63.181", "36.86.63.182")
+    // Indonesian ISP DNS filtering (Internet Positif) rotates within these ranges,
+    // so match the whole prefix rather than a few exact addresses.
+    private val BLOCKED_IP_PREFIXES = listOf("202.3.218.", "180.131.144.", "36.86.63.")
     private val dnsCache = ConcurrentHashMap<String, List<InetAddress>>()
+
+    private fun isBlockedAddress(ip: InetAddress): Boolean {
+        val addr = ip.hostAddress ?: return true
+        if (ip.isLoopbackAddress || ip.isAnyLocalAddress || ip.isLinkLocalAddress) return true
+        return addr in BLOCKED_IPS || BLOCKED_IP_PREFIXES.any { addr.startsWith(it) }
+    }
 
     private val dohClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -90,9 +101,7 @@ object NetworkClient {
             dnsCache[lower]?.let { return it }
 
             val rawSystem = runCatching { Dns.SYSTEM.lookup(hostname) }.getOrNull().orEmpty()
-            val cleanSystem = rawSystem.filter { ip ->
-                ip.hostAddress?.let { addr -> !BLOCKED_IPS.contains(addr) } == true
-            }
+            val cleanSystem = rawSystem.filter { ip -> !isBlockedAddress(ip) }
             val wasBlocked = rawSystem.isNotEmpty() && cleanSystem.size < rawSystem.size
 
             val staticIps = STATIC_HOSTS[lower].orEmpty()
@@ -139,6 +148,8 @@ object NetworkClient {
                     builder.header("Referer", "https://shirodoujin.com/")
                 } else if (host.contains("doujinku")) {
                     builder.header("Referer", "https://doujinku.org/")
+                } else if (host.contains("komikdewasa.mom")) {
+                    builder.header("Referer", "https://komikdewasa.mom/")
                 } else if (host.contains("komikdewasa") || host.contains("warungkomik")) {
                     builder.header("Referer", "https://komikdewasa.art/")
                 } else if (host.contains("mkissa") || host.contains("youtube-anime")) {
