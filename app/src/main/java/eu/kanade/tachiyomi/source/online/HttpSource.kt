@@ -164,6 +164,12 @@ abstract class HttpSource : CatalogueSource {
 
     protected open fun imageRequest(page: Page): Request = GET(page.imageUrl!!, headers)
 
+    /**
+     * Exposes the extension's image request so the host app can reuse extension-specific
+     * image headers (for example per-page Referer or authentication headers).
+     */
+    fun imageRequestFor(page: Page): Request = imageRequest(page)
+
     fun SChapter.setUrlWithoutDomain(url: String) {
         this.url = getUrlWithoutDomain(url)
     }

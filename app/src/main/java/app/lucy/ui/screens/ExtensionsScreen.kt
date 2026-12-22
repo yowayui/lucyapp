@@ -493,6 +493,23 @@ private fun rememberSourceImageLoader(source: CatalogueSource): ImageLoader {
     }
 }
 
+private fun resolveImageRequestHeaders(
+    source: CatalogueSource,
+    page: Page,
+    resolvedUrl: String
+): Headers? {
+    val httpSource = source as? HttpSource ?: return null
+    return runCatching {
+        val originalImageUrl = page.imageUrl
+        page.imageUrl = resolvedUrl
+        try {
+            httpSource.imageRequestFor(page).headers
+        } finally {
+            page.imageUrl = originalImageUrl
+        }
+    }.getOrNull() ?: httpSource.headers
+}
+
 private fun resolveSourceWebUrl(
     source: CatalogueSource,
     manga: SManga? = null,
@@ -1798,15 +1815,19 @@ fun ChapterReaderViewer(
                         }
                     }
 
-                    if (resolvedUrl != null) {
-                        var imgRetryKey by remember(resolvedUrl) { mutableIntStateOf(0) }
-                        var imgStatus by remember(resolvedUrl, imgRetryKey) { mutableIntStateOf(0) } // 0=loading, 1=ready, 2=error
+                    val currentUrl = resolvedUrl
+                    if (currentUrl != null) {
+                        var imgRetryKey by remember(currentUrl) { mutableIntStateOf(0) }
+                        var imgStatus by remember(currentUrl, imgRetryKey) { mutableIntStateOf(0) } // 0=loading, 1=ready, 2=error
+                        val pageHeaders = remember(currentUrl, p, source) {
+                            resolveImageRequestHeaders(source, p, currentUrl)
+                        }
                         val reqBuilder = ImageRequest.Builder(LocalContext.current)
-                            .data(resolvedUrl)
+                            .data(currentUrl)
                             .setParameter("retry", imgRetryKey)
                             .crossfade(true)
-                        if (sourceHeaders != null) {
-                            reqBuilder.headers(sourceHeaders)
+                        if (pageHeaders != null) {
+                            reqBuilder.headers(pageHeaders)
                         }
                         Box(
                             modifier = Modifier
@@ -1922,12 +1943,16 @@ fun ChapterReaderViewer(
                 }
 
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    if (resolvedUrl != null) {
+                    val currentUrl = resolvedUrl
+                    if (currentUrl != null) {
+                        val pageHeaders = remember(currentUrl, p, source) {
+                            resolveImageRequestHeaders(source, p, currentUrl)
+                        }
                         val reqBuilder = ImageRequest.Builder(LocalContext.current)
-                            .data(resolvedUrl)
+                            .data(currentUrl)
                             .crossfade(true)
-                        if (sourceHeaders != null) {
-                            reqBuilder.headers(sourceHeaders)
+                        if (pageHeaders != null) {
+                            reqBuilder.headers(pageHeaders)
                         }
                         AsyncImage(
                             model = reqBuilder.build(),
