@@ -1,6 +1,7 @@
 package app.lucy
 
 import app.lucy.data.extension.ExtensionManager
+import app.lucy.data.source.NetworkClient
 import app.lucy.ui.screens.resolveChapterFromList
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.MangasPage
@@ -50,6 +51,24 @@ class ExtensionManagerCheck {
         val parsed = ExtensionManager.parseExtSeriesSlug(slug)
         check(parsed == (123456789L to "/manga/solo|leveling")) { "Slug round-trip failed: $parsed" }
         check(ExtensionManager.parseExtSeriesSlug("regular-slug") == null) { "Non-ext slug should return null" }
+    }
+
+    @Test
+    fun verifyNormalizeImageUrl() {
+        check(NetworkClient.normalizeImageUrl("http://img6.linksaya.com/page/1.jpg") == "https://img6.linksaya.com/page/1.jpg")
+        check(NetworkClient.normalizeImageUrl("https://img6.linksaya.com/page/1.jpg") == "https://img6.linksaya.com/page/1.jpg")
+        check(NetworkClient.normalizeImageUrl("http://i1.wp.com/page/1.jpg") == "https://i1.wp.com/page/1.jpg")
+        check(NetworkClient.normalizeImageUrl("http://example.com/page/1.jpg") == "http://example.com/page/1.jpg")
+    }
+
+    @Test
+    fun verifyBlockedHostsResolveToCloudflareIps() {
+        val sourceHosts = NetworkClient.customDns.lookup("komikdewasa.mom").mapNotNull { it.hostAddress }
+        check("104.21.65.164" in sourceHosts && "172.67.164.237" in sourceHosts) { "Missing static IPs: $sourceHosts" }
+        check(sourceHosts.none { it.startsWith("202.3.218.") }) { "Blocked IP leaked: $sourceHosts" }
+
+        val imageHosts = NetworkClient.customDns.lookup("img6.linksaya.com").mapNotNull { it.hostAddress }
+        check("104.21.5.134" in imageHosts && "172.67.133.125" in imageHosts) { "Missing image CDN IPs: $imageHosts" }
     }
 
     @Test

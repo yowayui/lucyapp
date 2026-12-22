@@ -1,6 +1,8 @@
 package app.lucy.data.source
 
 import okhttp3.Dns
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -9,6 +11,12 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 object NetworkClient {
+    private val LINKSAYA_IPS = listOf(
+        InetAddress.getByName("104.21.5.134"),
+        InetAddress.getByName("172.67.133.125")
+    )
+    private val WP_COM_IPS = listOf(InetAddress.getByName("192.0.77.2"))
+
     private val STATIC_HOSTS = mapOf(
         "mangapill.com" to listOf(InetAddress.getByName("104.21.5.54"), InetAddress.getByName("172.67.133.1")),
         "cdn.readdetectiveconan.com" to listOf(InetAddress.getByName("104.21.64.158"), InetAddress.getByName("172.67.186.172")),
@@ -50,8 +58,20 @@ object NetworkClient {
         "bacakomik.my" to listOf(InetAddress.getByName("104.21.32.127"), InetAddress.getByName("172.67.151.249")),
         "10.ikiru.wtf" to listOf(InetAddress.getByName("104.21.48.71"), InetAddress.getByName("172.67.181.50")),
         "ikiru.id" to listOf(InetAddress.getByName("104.21.59.105"), InetAddress.getByName("172.67.223.11")),
-        "cdn.ikiru.id" to listOf(InetAddress.getByName("104.21.59.105"), InetAddress.getByName("172.67.223.11"))
+        "cdn.ikiru.id" to listOf(InetAddress.getByName("104.21.59.105"), InetAddress.getByName("172.67.223.11")),
+        "i0.wp.com" to WP_COM_IPS,
+        "i1.wp.com" to WP_COM_IPS,
+        "i2.wp.com" to WP_COM_IPS,
+        "i3.wp.com" to WP_COM_IPS
     )
+
+    private fun staticIpsFor(hostname: String): List<InetAddress> {
+        STATIC_HOSTS[hostname]?.let { return it }
+        if (hostname == "linksaya.com" || hostname.endsWith(".linksaya.com")) {
+            return LINKSAYA_IPS
+        }
+        return emptyList()
+    }
 
     private val BLOCKED_IPS = setOf("202.3.218.139", "180.131.144.144", "180.131.144.145", "36.86.63.181", "36.86.63.182")
     // Indonesian ISP DNS filtering (Internet Positif) rotates within these ranges,
@@ -104,7 +124,7 @@ object NetworkClient {
             val cleanSystem = rawSystem.filter { ip -> !isBlockedAddress(ip) }
             val wasBlocked = rawSystem.isNotEmpty() && cleanSystem.size < rawSystem.size
 
-            val staticIps = STATIC_HOSTS[lower].orEmpty()
+            val staticIps = staticIpsFor(lower)
             val dohIps = if (staticIps.isEmpty() && (wasBlocked || cleanSystem.isEmpty())) {
                 lookupDoh(hostname)
             } else {
@@ -121,52 +141,63 @@ object NetworkClient {
         }
     }
 
+    val defaultHeadersInterceptor = Interceptor { chain ->
+        val req = chain.request()
+        val host = req.url.host
+        val builder = req.newBuilder()
+        if (req.header("User-Agent").isNullOrBlank()) {
+            builder.header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+        }
+
+        if (req.header("Referer").isNullOrBlank()) {
+            if (host.contains("mangapill") || host.contains("readdetectiveconan") || host.contains("mangap")) {
+                builder.header("Referer", "https://mangapill.com/")
+            } else if (host.contains("weebcentral") || host.contains("lastation") || host.contains("planeptune") || host.contains("compsci88")) {
+                builder.header("Referer", "https://weebcentral.com/")
+            } else if (host.contains("manhwatop")) {
+                builder.header("Referer", "https://manhwatop.com/")
+            } else if (host.contains("mangadex")) {
+                builder.header("Referer", "https://mangadex.org/")
+            } else if (host.contains("dojing")) {
+                builder.header("Referer", "https://dojing.net/")
+            } else if (host.contains("shirodoujin")) {
+                builder.header("Referer", "https://shirodoujin.com/")
+            } else if (host.contains("doujinku")) {
+                builder.header("Referer", "https://doujinku.org/")
+            } else if (host.contains("komikdewasa.mom") || host.contains("linksaya")) {
+                builder.header("Referer", "https://komikdewasa.mom/")
+            } else if (host.contains("komikdewasa") || host.contains("warungkomik")) {
+                builder.header("Referer", "https://komikdewasa.art/")
+            } else if (host.contains("mkissa") || host.contains("youtube-anime")) {
+                builder.header("Referer", "https://mkissa.to/")
+            } else if (host.contains("komiku")) {
+                builder.header("Referer", "https://komiku.org/")
+            } else if (host.contains("komikindo")) {
+                builder.header("Referer", "https://komikindo.ch/")
+            } else if (host.contains("kiryuu")) {
+                builder.header("Referer", "https://v7.kiryuu.to/")
+            } else if (host.contains("ikiru")) {
+                builder.header("Referer", "https://10.ikiru.wtf/")
+            } else if (host.contains("bacakomik")) {
+                builder.header("Referer", "https://bacakomik.my/")
+            }
+        }
+        chain.proceed(builder.build())
+    }
+
+    fun normalizeImageUrl(url: String): String {
+        if (!url.startsWith("http://", ignoreCase = true)) return url
+        val host = url.toHttpUrlOrNull()?.host?.lowercase() ?: return url
+        val httpsSupported = host == "linksaya.com" || host.endsWith(".linksaya.com") ||
+            host == "komikdewasa.mom" || host.endsWith(".komikdewasa.mom") ||
+            host == "wp.com" || host.endsWith(".wp.com")
+        return if (httpsSupported) "https://" + url.substring("http://".length) else url
+    }
+
     val okHttp: OkHttpClient = OkHttpClient.Builder()
         .dns(customDns)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
-        .addInterceptor { chain ->
-            val req = chain.request()
-            val host = req.url.host
-            val builder = req.newBuilder()
-            if (req.header("User-Agent").isNullOrBlank()) {
-                builder.header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
-            }
-
-            if (req.header("Referer").isNullOrBlank()) {
-                if (host.contains("mangapill") || host.contains("readdetectiveconan") || host.contains("mangap")) {
-                    builder.header("Referer", "https://mangapill.com/")
-                } else if (host.contains("weebcentral") || host.contains("lastation") || host.contains("planeptune") || host.contains("compsci88")) {
-                    builder.header("Referer", "https://weebcentral.com/")
-                } else if (host.contains("manhwatop")) {
-                    builder.header("Referer", "https://manhwatop.com/")
-                } else if (host.contains("mangadex")) {
-                    builder.header("Referer", "https://mangadex.org/")
-                } else if (host.contains("dojing")) {
-                    builder.header("Referer", "https://dojing.net/")
-                } else if (host.contains("shirodoujin")) {
-                    builder.header("Referer", "https://shirodoujin.com/")
-                } else if (host.contains("doujinku")) {
-                    builder.header("Referer", "https://doujinku.org/")
-                } else if (host.contains("komikdewasa.mom")) {
-                    builder.header("Referer", "https://komikdewasa.mom/")
-                } else if (host.contains("komikdewasa") || host.contains("warungkomik")) {
-                    builder.header("Referer", "https://komikdewasa.art/")
-                } else if (host.contains("mkissa") || host.contains("youtube-anime")) {
-                    builder.header("Referer", "https://mkissa.to/")
-                } else if (host.contains("komiku")) {
-                    builder.header("Referer", "https://komiku.org/")
-                } else if (host.contains("komikindo")) {
-                    builder.header("Referer", "https://komikindo.ch/")
-                } else if (host.contains("kiryuu")) {
-                    builder.header("Referer", "https://v7.kiryuu.to/")
-                } else if (host.contains("ikiru")) {
-                    builder.header("Referer", "https://10.ikiru.wtf/")
-                } else if (host.contains("bacakomik")) {
-                    builder.header("Referer", "https://bacakomik.my/")
-                }
-            }
-            chain.proceed(builder.build())
-        }
+        .addInterceptor(defaultHeadersInterceptor)
         .build()
 }

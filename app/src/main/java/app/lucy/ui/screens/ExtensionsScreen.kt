@@ -119,6 +119,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.lucy.LucyApp
 import app.lucy.data.extension.ExtensionManager
 import app.lucy.data.extension.ExtensionMeta
+import app.lucy.data.source.NetworkClient
 import coil.ImageLoader
 import coil.compose.AsyncImage
 import coil.imageLoader
@@ -1786,12 +1787,12 @@ fun ChapterReaderViewer(
                 modifier = Modifier.fillMaxSize()
             ) {
                 itemsIndexed(pages, key = { idx, p -> "${currentChapter.url}_${idx}_${p.index}" }) { _, p ->
-                    var resolvedUrl by remember(p) { mutableStateOf(p.imageUrl) }
+                    var resolvedUrl by remember(p) { mutableStateOf(p.imageUrl?.let(NetworkClient::normalizeImageUrl)) }
                     if (resolvedUrl == null) {
                         LaunchedEffect(p) {
                             withContext(Dispatchers.IO) {
                                 runCatching {
-                                    resolvedUrl = (source as? HttpSource)?.getImageUrl(p)
+                                    resolvedUrl = (source as? HttpSource)?.getImageUrl(p)?.let(NetworkClient::normalizeImageUrl)
                                 }
                             }
                         }
@@ -1909,12 +1910,12 @@ fun ChapterReaderViewer(
                 modifier = Modifier.fillMaxSize()
             ) { pageIdx ->
                 val p = pages[pageIdx]
-                var resolvedUrl by remember(p) { mutableStateOf(p.imageUrl) }
+                var resolvedUrl by remember(p) { mutableStateOf(p.imageUrl?.let(NetworkClient::normalizeImageUrl)) }
                 if (resolvedUrl == null) {
                     LaunchedEffect(p) {
                         withContext(Dispatchers.IO) {
                             runCatching {
-                                resolvedUrl = (source as? HttpSource)?.getImageUrl(p)
+                                resolvedUrl = (source as? HttpSource)?.getImageUrl(p)?.let(NetworkClient::normalizeImageUrl)
                             }
                         }
                     }

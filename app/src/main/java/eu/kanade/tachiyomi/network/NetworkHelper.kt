@@ -76,6 +76,7 @@ open class NetworkHelper(val context: Context) {
             .readTimeout(30, TimeUnit.SECONDS)
             .addInterceptor(UncaughtExceptionInterceptor())
             .addInterceptor(UserAgentInterceptor { defaultUserAgentProvider() })
+            .addInterceptor(NetworkClient.defaultHeadersInterceptor)
             .addInterceptor(CloudflareInterceptor())
             .build()
     }
