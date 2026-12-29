@@ -2,6 +2,7 @@ package app.lucy
 
 import android.app.Application
 import app.lucy.data.db.UserDatabase
+import app.lucy.data.extension.ExtensionManager
 import app.lucy.data.source.NetworkClient
 import app.lucy.data.update.ChapterUpdateScheduler
 import coil.ImageLoader
@@ -9,6 +10,10 @@ import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import coil.request.CachePolicy
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import uy.kohesive.injekt.Injekt
@@ -54,6 +59,29 @@ class LucyApp : Application(), ImageLoaderFactory {
                 }
             }
         })
+
+        scheduleExtensionUpdates()
+    }
+
+    private fun scheduleExtensionUpdates() {
+        val hasInstalled = runCatching {
+            ExtensionManager.getExtensionsDir(this).listFiles()
+                ?.any { it.isFile && it.name.endsWith(".apk") } == true
+        }.getOrDefault(false)
+        if (!hasInstalled) return
+
+        val now = System.currentTimeMillis()
+        val lastCheck = userDb.getSetting("extension_auto_update_last_check", "0").toLongOrNull() ?: 0L
+        if (now - lastCheck < EXTENSION_UPDATE_INTERVAL_MS) return
+        userDb.setSetting("extension_auto_update_last_check", now.toString())
+
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            runCatching { ExtensionManager.updateOutdatedExtensions(this@LucyApp) }
+        }
+    }
+
+    private companion object {
+        const val EXTENSION_UPDATE_INTERVAL_MS = 24L * 60L * 60L * 1000L
     }
 
     override fun newImageLoader(): ImageLoader {

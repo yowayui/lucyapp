@@ -13,6 +13,11 @@
 # Keep QuickJS JNI bridge (native methods & callbacks)
 -keep class app.cash.quickjs.** { *; }
 
+# Keep JavaScript bridge callbacks invoked by WebView pages
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+
 # Keep runtime dependencies exposed to dynamically loaded extensions
 -keep,allowoptimization class androidx.preference.** { public protected *; }
 -keep,allowoptimization class kotlin.** { public protected *; }

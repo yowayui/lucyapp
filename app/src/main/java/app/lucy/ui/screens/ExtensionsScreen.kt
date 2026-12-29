@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.view.WindowManager
 import android.webkit.CookieManager
+import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
@@ -131,6 +132,10 @@ import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
+import eu.kanade.tachiyomi.network.inferChromeUserAgent
+import eu.kanade.tachiyomi.util.configureForChallenge
+import eu.kanade.tachiyomi.util.setChallengeUserAgent
+import eu.kanade.tachiyomi.util.toWebViewHeaders
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -247,7 +252,17 @@ fun ExtensionsListContent(
         { ext: ExtensionMeta ->
             ExtensionManager.uninstallExtension(context, ext.pkg)
             extensions = extensions
-                .map { if (it.pkg == ext.pkg) it.copy(isInstalled = false) else it }
+                .map {
+                    if (it.pkg == ext.pkg) {
+                        it.copy(
+                            isInstalled = false,
+                            installedVersion = null,
+                            hasUpdate = false
+                        )
+                    } else {
+                        it
+                    }
+                }
                 .sortedWith(compareByDescending<ExtensionMeta> { it.isInstalled }.thenBy { it.nameLower })
         }
     }
@@ -263,10 +278,22 @@ fun ExtensionsListContent(
                 }
                 downloadProgress.remove(ext.pkg)
                 if (res.isSuccess) {
+                    val wasInstalled = ext.isInstalled
                     extensions = extensions
-                        .map { if (it.pkg == ext.pkg) it.copy(isInstalled = true) else it }
+                        .map {
+                            if (it.pkg == ext.pkg) {
+                                it.copy(
+                                    isInstalled = true,
+                                    installedVersion = ext.version,
+                                    hasUpdate = false
+                                )
+                            } else {
+                                it
+                            }
+                        }
                         .sortedWith(compareByDescending<ExtensionMeta> { it.isInstalled }.thenBy { it.nameLower })
-                    Toast.makeText(context, "${ext.name} installed!", Toast.LENGTH_SHORT).show()
+                    val action = if (wasInstalled) "updated" else "installed"
+                    Toast.makeText(context, "${ext.name} $action!", Toast.LENGTH_SHORT).show()
                 } else {
                     Toast.makeText(context, "Failed: ${res.exceptionOrNull()?.message}", Toast.LENGTH_LONG).show()
                 }
@@ -374,15 +401,16 @@ private fun ExtensionRow(
                     )
                     if (ext.isInstalled) {
                         Spacer(modifier = Modifier.width(8.dp))
+                        val badgeColor = if (ext.hasUpdate) colorScheme.tertiary else colorScheme.primary
                         Text(
-                            text = "INSTALLED",
+                            text = if (ext.hasUpdate) "UPDATE" else "INSTALLED",
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold,
-                            color = colorScheme.onPrimary,
+                            color = if (ext.hasUpdate) colorScheme.onTertiary else colorScheme.onPrimary,
                             maxLines = 1,
                             softWrap = false,
                             modifier = Modifier
-                                .background(colorScheme.primary, ExtBadgeShape)
+                                .background(badgeColor, ExtBadgeShape)
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
@@ -436,6 +464,16 @@ private fun ExtensionRow(
                             fontWeight = FontWeight.Medium,
                             color = colorScheme.onPrimary
                         )
+                    }
+
+                    if (ext.hasUpdate) {
+                        IconButton(onClick = { onInstall(ext) }) {
+                            Icon(
+                                Icons.Default.Refresh,
+                                contentDescription = "Update",
+                                tint = colorScheme.tertiary
+                            )
+                        }
                     }
 
                     Spacer(modifier = Modifier.width(2.dp))
@@ -598,19 +636,14 @@ private fun WebViewChallengeDialog(
                 factory = { ctx ->
                     WebView(ctx).apply {
                         val cm = CookieManager.getInstance()
-                        cm.setAcceptCookie(true)
-                        cm.setAcceptThirdPartyCookies(this, true)
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.databaseEnabled = true
-                        settings.useWideViewPort = true
-                        settings.loadWithOverviewMode = true
-                        settings.builtInZoomControls = true
-                        settings.displayZoomControls = false
-                        val ua = headers?.get("User-Agent")
-                        if (!ua.isNullOrBlank()) {
-                            settings.userAgentString = ua
-                        }
+                        configureForChallenge()
+                        setChallengeUserAgent(
+                            headers?.get("User-Agent")?.takeIf { it.isNotBlank() }
+                                ?: inferChromeUserAgent(
+                                    runCatching { android.webkit.WebSettings.getDefaultUserAgent(ctx) }.getOrNull()
+                                )
+                        )
+                        webChromeClient = WebChromeClient()
                         webViewClient = object : WebViewClient() {
                             override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                                 if (!url.isNullOrBlank()) currentUrl = url
@@ -621,16 +654,10 @@ private fun WebViewChallengeDialog(
                                 runCatching { cm.flush() }
                             }
                         }
-                        val extraHeaders = buildMap {
-                            if (headers != null) {
-                                for (i in 0 until headers.size) {
-                                    val name = headers.name(i)
-                                    if (!name.equals("User-Agent", ignoreCase = true)) {
-                                        put(name, headers.value(i))
-                                    }
-                                }
-                            }
-                        }
+                        val extraHeaders = headers
+                            ?.toWebViewHeaders()
+                            .orEmpty()
+                            .filterKeys { !it.equals("User-Agent", ignoreCase = true) }
                         loadUrl(initialUrl, extraHeaders)
                         webViewRef = this
                     }
@@ -1447,6 +1474,7 @@ fun ChapterReaderViewer(
     val extSlug = remember(source.id, manga.url) {
         ExtensionManager.extSeriesSlug(source.id, manga.url)
     }
+    var activeSource by remember(source) { mutableStateOf(source) }
 
     var currentManga by remember { mutableStateOf(manga) }
     var chaptersList by remember(allChapters) { mutableStateOf(allChapters) }
@@ -1477,8 +1505,8 @@ fun ChapterReaderViewer(
     val listState = key(chapterSessionId) { rememberLazyListState() }
     val pagerState = key(chapterSessionId) { rememberPagerState(pageCount = { pages.size }) }
 
-    val sourceHeaders = remember(source) { (source as? HttpSource)?.headers }
-    val sourceImageLoader = rememberSourceImageLoader(source)
+    val sourceHeaders = remember(activeSource) { (activeSource as? HttpSource)?.headers }
+    val sourceImageLoader = rememberSourceImageLoader(activeSource)
 
     // Keep screen on handler
     DisposableEffect(keepScreenOn) {
@@ -1519,9 +1547,9 @@ fun ChapterReaderViewer(
         }
     }
 
-    suspend fun refreshChaptersAndResolve(target: SChapter): SChapter {
+    suspend fun refreshChaptersAndResolve(target: SChapter, src: CatalogueSource): SChapter {
         val upd = withContext(Dispatchers.IO) {
-            source.getMangaUpdate(
+            src.getMangaUpdate(
                 manga = currentManga,
                 chapters = emptyList(),
                 fetchDetails = currentManga.title.isBlank() || currentManga.thumbnail_url.isNullOrBlank(),
@@ -1557,31 +1585,27 @@ fun ChapterReaderViewer(
         var targetChapter = currentChapter
         var refreshedInThisAttempt = false
 
-        try {
-            withContext(Dispatchers.IO) {
-                readChapterUrls = userDb?.getReadChapters(extSlug) ?: emptySet()
-            }
-
+        suspend fun fetchPagesWithRefresh(src: CatalogueSource): List<Page> {
             if (chaptersList.isEmpty() || reloadCount > 0) {
                 runCatching {
-                    targetChapter = refreshChaptersAndResolve(targetChapter)
+                    targetChapter = refreshChaptersAndResolve(targetChapter, src)
                     refreshedInThisAttempt = true
                 }
                 currentChapter = targetChapter
             }
 
-            val fetchedPages = try {
+            return try {
                 withContext(Dispatchers.IO) {
-                    source.getPageList(targetChapter)
+                    src.getPageList(targetChapter)
                 }
             } catch (e: Throwable) {
                 if (!refreshedInThisAttempt) {
-                    val refreshed = runCatching { refreshChaptersAndResolve(targetChapter) }.getOrNull()
+                    val refreshed = runCatching { refreshChaptersAndResolve(targetChapter, src) }.getOrNull()
                     if (refreshed != null) {
                         targetChapter = refreshed
                         currentChapter = refreshed
                         withContext(Dispatchers.IO) {
-                            source.getPageList(targetChapter)
+                            src.getPageList(targetChapter)
                         }
                     } else {
                         throw e
@@ -1590,9 +1614,50 @@ fun ChapterReaderViewer(
                     throw e
                 }
             }
+        }
 
-            pages = fetchedPages
-            if (fetchedPages.isEmpty()) {
+        try {
+            withContext(Dispatchers.IO) {
+                readChapterUrls = userDb?.getReadChapters(extSlug) ?: emptySet()
+            }
+
+            var fetchedPages: List<Page>? = null
+            var lastError: Throwable? = null
+            for (attempt in 0..1) {
+                val currentSource = activeSource
+                try {
+                    fetchedPages = fetchPagesWithRefresh(currentSource)
+                    break
+                } catch (e: Throwable) {
+                    lastError = e
+                    if (attempt == 0) {
+                        val updatedSource: CatalogueSource? = withContext(Dispatchers.IO) {
+                            runCatching<CatalogueSource?> {
+                                val appContext = context.applicationContext
+                                val pkg = ExtensionManager.packageForSource(currentSource)
+                                    ?: return@runCatching null
+                                ExtensionManager.updateInstalledExtensionIfOutdated(appContext, pkg)
+                                ExtensionManager.findSourceById(appContext, currentSource.id)
+                                    ?: ExtensionManager.getLoadedSources().firstOrNull {
+                                        it.name == currentSource.name && it.lang == currentSource.lang
+                                    }
+                            }.getOrNull()
+                        }
+                        if (updatedSource != null && updatedSource !== currentSource) {
+                            activeSource = updatedSource
+                            chaptersList = emptyList()
+                            refreshedInThisAttempt = false
+                            continue
+                        }
+                    }
+                    throw e
+                }
+            }
+
+            val loadedPages = fetchedPages
+                ?: throw (lastError ?: IllegalStateException("Could not load chapter pages"))
+            pages = loadedPages
+            if (loadedPages.isEmpty()) {
                 errorMsg = "Could not load chapter pages from source."
             } else {
                 withContext(Dispatchers.IO) {
@@ -1601,7 +1666,7 @@ fun ChapterReaderViewer(
                         savedHistory.chapterSlug == targetChapter.url ||
                             (chapterSessionId == 0 && savedHistory.chapterTitle == targetChapter.name)
                         )
-                    val existingPage = if (matchesSaved && savedHistory.pageIndex in fetchedPages.indices) {
+                    val existingPage = if (matchesSaved && savedHistory.pageIndex in loadedPages.indices) {
                         savedHistory.pageIndex
                     } else {
                         0
@@ -1613,7 +1678,7 @@ fun ChapterReaderViewer(
                         chapterTitle = targetChapter.name,
                         chapterSlug = targetChapter.url,
                         pageIndex = existingPage,
-                        totalPages = fetchedPages.size
+                        totalPages = loadedPages.size
                     )
                     userDb?.markChapterRead(extSlug, targetChapter.url)
                     readChapterUrls = userDb?.getReadChapters(extSlug) ?: emptySet()
@@ -1761,8 +1826,8 @@ fun ChapterReaderViewer(
                         ) {
                             Text("Retry", fontWeight = FontWeight.Bold)
                         }
-                        val challengeUrl = remember(source, currentManga, currentChapter) {
-                            resolveSourceWebUrl(source, manga = currentManga, chapter = currentChapter)
+                        val challengeUrl = remember(activeSource, currentManga, currentChapter) {
+                            resolveSourceWebUrl(activeSource, manga = currentManga, chapter = currentChapter)
                         }
                         if (challengeUrl != null) {
                             Button(
@@ -1809,7 +1874,7 @@ fun ChapterReaderViewer(
                         LaunchedEffect(p) {
                             withContext(Dispatchers.IO) {
                                 runCatching {
-                                    resolvedUrl = (source as? HttpSource)?.getImageUrl(p)?.let(NetworkClient::normalizeImageUrl)
+                                    resolvedUrl = (activeSource as? HttpSource)?.getImageUrl(p)?.let(NetworkClient::normalizeImageUrl)
                                 }
                             }
                         }
@@ -1819,8 +1884,8 @@ fun ChapterReaderViewer(
                     if (currentUrl != null) {
                         var imgRetryKey by remember(currentUrl) { mutableIntStateOf(0) }
                         var imgStatus by remember(currentUrl, imgRetryKey) { mutableIntStateOf(0) } // 0=loading, 1=ready, 2=error
-                        val pageHeaders = remember(currentUrl, p, source) {
-                            resolveImageRequestHeaders(source, p, currentUrl)
+                        val pageHeaders = remember(currentUrl, p, activeSource) {
+                            resolveImageRequestHeaders(activeSource, p, currentUrl)
                         }
                         val reqBuilder = ImageRequest.Builder(LocalContext.current)
                             .data(currentUrl)
@@ -1936,7 +2001,7 @@ fun ChapterReaderViewer(
                     LaunchedEffect(p) {
                         withContext(Dispatchers.IO) {
                             runCatching {
-                                resolvedUrl = (source as? HttpSource)?.getImageUrl(p)?.let(NetworkClient::normalizeImageUrl)
+                                resolvedUrl = (activeSource as? HttpSource)?.getImageUrl(p)?.let(NetworkClient::normalizeImageUrl)
                             }
                         }
                     }
@@ -1945,8 +2010,8 @@ fun ChapterReaderViewer(
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     val currentUrl = resolvedUrl
                     if (currentUrl != null) {
-                        val pageHeaders = remember(currentUrl, p, source) {
-                            resolveImageRequestHeaders(source, p, currentUrl)
+                        val pageHeaders = remember(currentUrl, p, activeSource) {
+                            resolveImageRequestHeaders(activeSource, p, currentUrl)
                         }
                         val reqBuilder = ImageRequest.Builder(LocalContext.current)
                             .data(currentUrl)
@@ -2252,7 +2317,7 @@ fun ChapterReaderViewer(
         webViewUrl?.let { targetUrl ->
             WebViewChallengeDialog(
                 initialUrl = targetUrl,
-                title = currentManga.title.ifBlank { source.name },
+                title = currentManga.title.ifBlank { activeSource.name },
                 headers = sourceHeaders,
                 onDone = {
                     webViewUrl = null

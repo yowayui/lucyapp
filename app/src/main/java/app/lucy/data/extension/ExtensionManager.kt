@@ -26,9 +26,10 @@ data class ExtensionMeta(
     val version: String,
     val lang: String,
     val isInstalled: Boolean = false,
+    val installedVersion: String? = null,
+    val hasUpdate: Boolean = false,
     val sources: List<String> = emptyList(),
     val nameLower: String = name.lowercase(),
-    val versionLabel: String = "v$version • [${lang.uppercase()}]",
     val sourcesLabel: String = if (sources.isEmpty()) "" else {
         "Sources: " + sources.take(3).joinToString() + if (sources.size > 3) " +${sources.size - 3}" else ""
     },
@@ -36,7 +37,14 @@ data class ExtensionMeta(
         append(name).append(' ').append(pkg).append(' ').append(lang)
         for (s in sources) append(' ').append(s)
     }.lowercase()
-)
+) {
+    val versionLabel: String
+        get() = if (hasUpdate && !installedVersion.isNullOrBlank()) {
+            "v$version • installed v$installedVersion • [${lang.uppercase()}]"
+        } else {
+            "v$version • [${lang.uppercase()}]"
+        }
+}
 
 object ExtensionManager {
 
@@ -88,6 +96,8 @@ object ExtensionManager {
 
     private val loadedSources = ConcurrentHashMap<String, List<CatalogueSource>>()
     private val loadedByApkName = ConcurrentHashMap<String, List<CatalogueSource>>()
+    private val sourcePackages = ConcurrentHashMap<Long, String>()
+    private val installLocks = ConcurrentHashMap<String, Any>()
     @Volatile
     private var cachedIndexExtensions: List<ExtensionMeta>? = null
 
@@ -129,31 +139,86 @@ object ExtensionManager {
             ?.map { it.name.removeSuffix(".apk") }
             ?.toHashSet()
             ?: emptySet()
-        return mergeAndSortExtensions(cached, installedSet)
+        val installedVersions = readInstalledVersions(context, installedSet)
+        return mergeAndSortExtensions(cached, installedSet, installedVersions)
+    }
+
+    private fun readInstalledVersions(context: Context, installedSet: Set<String>): Map<String, String> {
+        if (installedSet.isEmpty()) return emptyMap()
+        val dir = getExtensionsDir(context)
+        return installedSet.mapNotNull { pkg ->
+            val file = File(dir, "$pkg.apk")
+            if (!file.exists()) return@mapNotNull null
+            val version = readApkVersion(context, file)
+            if (version != null) pkg to version else null
+        }.toMap()
+    }
+
+    private fun readApkVersion(context: Context, file: File): String? {
+        return runCatching {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageArchiveInfo(file.absolutePath, 0)?.versionName
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+    }
+
+    internal fun isVersionNewer(latest: String?, installed: String?): Boolean {
+        if (latest.isNullOrBlank() || installed.isNullOrBlank()) return false
+        val latestParts = versionParts(latest)
+        val installedParts = versionParts(installed)
+        if (latestParts.isEmpty() || installedParts.isEmpty()) return false
+        val size = maxOf(latestParts.size, installedParts.size)
+        for (i in 0 until size) {
+            val l = latestParts.getOrElse(i) { 0L }
+            val cur = installedParts.getOrElse(i) { 0L }
+            if (l != cur) return l > cur
+        }
+        return false
+    }
+
+    private fun versionParts(version: String): List<Long> {
+        return Regex("""\d+""").findAll(version).mapNotNull { it.value.toLongOrNull() }.toList()
     }
 
     private fun mergeAndSortExtensions(
         base: List<ExtensionMeta>,
-        installedSet: Set<String>
+        installedSet: Set<String>,
+        installedVersions: Map<String, String> = emptyMap()
     ): List<ExtensionMeta> {
         val result = ArrayList<ExtensionMeta>(base.size + installedSet.size)
         val presentPkgs = HashSet<String>(base.size * 2)
         for (ext in base) {
             presentPkgs.add(ext.pkg)
             val installed = ext.pkg in installedSet
-            result.add(if (ext.isInstalled == installed) ext else ext.copy(isInstalled = installed))
+            val installedVersion = if (installed) installedVersions[ext.pkg] else null
+            val hasUpdate = installed && isVersionNewer(ext.version, installedVersion)
+            val unchanged = ext.isInstalled == installed &&
+                ext.installedVersion == installedVersion &&
+                ext.hasUpdate == hasUpdate
+            result.add(
+                if (unchanged) {
+                    ext
+                } else {
+                    ext.copy(
+                        isInstalled = installed,
+                        installedVersion = installedVersion,
+                        hasUpdate = hasUpdate
+                    )
+                }
+            )
         }
         for (installedPkg in installedSet) {
             if (installedPkg !in presentPkgs) {
                 val simpleName = installedPkg.substringAfterLast(".").replaceFirstChar { it.uppercase() }
+                val installedVersion = installedVersions[installedPkg]
                 result.add(
                     ExtensionMeta(
                         name = simpleName,
                         pkg = installedPkg,
                         apkUrl = "",
-                        version = "Installed",
+                        version = installedVersion ?: "Installed",
                         lang = "all",
                         isInstalled = true,
+                        installedVersion = installedVersion,
                         sources = listOf(simpleName)
                     )
                 )
@@ -166,6 +231,8 @@ object ExtensionManager {
         return result
     }
 
+    fun packageForSource(source: CatalogueSource): String? = sourcePackages[source.id]
+
     suspend fun fetchAvailableExtensions(
         context: Context,
         forceRefresh: Boolean = false
@@ -176,6 +243,7 @@ object ExtensionManager {
             ?.map { it.name.removeSuffix(".apk") }
             ?.toHashSet()
             ?: emptySet()
+        val installedVersions = readInstalledVersions(context, installedSet)
 
         val cached = if (!forceRefresh) cachedIndexExtensions else null
         val baseList = if (cached != null) {
@@ -200,7 +268,7 @@ object ExtensionManager {
             }
         }
 
-        mergeAndSortExtensions(baseList, installedSet)
+        mergeAndSortExtensions(baseList, installedSet, installedVersions)
     }
 
     // Streaming parser avoids loading ~1MB string + thousands of JSONObject maps into heap
@@ -321,60 +389,117 @@ object ExtensionManager {
         meta: ExtensionMeta,
         onProgress: (Int) -> Unit = {}
     ): Result<List<CatalogueSource>> = withContext(Dispatchers.IO) {
-        runCatching {
-            val dir = getExtensionsDir(context)
-            val targetFile = File(dir, "${meta.pkg}.apk")
-            val tempFile = File(dir, "${meta.pkg}.tmp")
+        val lock = installLocks.getOrPut(meta.pkg) { Any() }
+        synchronized(lock) {
+            runCatching {
+                val dir = getExtensionsDir(context)
+                val targetFile = File(dir, "${meta.pkg}.apk")
+                val tempFile = File(dir, "${meta.pkg}.tmp")
 
-            if (tempFile.exists()) tempFile.delete()
-
-            val req = Request.Builder().url(meta.apkUrl).build()
-            val resp = NetworkClient.okHttp.newCall(req).execute()
-            resp.use { r ->
-                if (!r.isSuccessful) {
-                    error("Failed to download APK: HTTP ${r.code}")
+                // Another update (for example the background updater) may have already
+                // installed this exact version while we were waiting for the lock.
+                val installedVersion = readApkVersion(context, targetFile)
+                if (targetFile.exists() && installedVersion != null &&
+                    !isVersionNewer(meta.version, installedVersion)
+                ) {
+                    onProgress(100)
+                    return@synchronized runCatching { loadSourcesFromApk(context, targetFile) }
                 }
 
-                val body = r.body ?: error("Empty response body")
-                val totalBytes = body.contentLength()
-                var lastPercent = -1
+                if (tempFile.exists()) tempFile.delete()
 
-                body.byteStream().use { input ->
-                    FileOutputStream(tempFile).use { output ->
-                        val buffer = ByteArray(32 * 1024)
-                        var read: Int
-                        var totalRead = 0L
-                        while (input.read(buffer).also { read = it } != -1) {
-                            output.write(buffer, 0, read)
-                            totalRead += read
-                            if (totalBytes > 0) {
-                                val percent = (100 * totalRead / totalBytes).toInt()
-                                if (percent != lastPercent) {
-                                    lastPercent = percent
-                                    onProgress(percent)
+                val req = Request.Builder().url(meta.apkUrl).build()
+                val resp = NetworkClient.okHttp.newCall(req).execute()
+                resp.use { r ->
+                    if (!r.isSuccessful) {
+                        error("Failed to download APK: HTTP ${r.code}")
+                    }
+
+                    val body = r.body ?: error("Empty response body")
+                    val totalBytes = body.contentLength()
+                    var lastPercent = -1
+
+                    body.byteStream().use { input ->
+                        FileOutputStream(tempFile).use { output ->
+                            val buffer = ByteArray(32 * 1024)
+                            var read: Int
+                            var totalRead = 0L
+                            while (input.read(buffer).also { read = it } != -1) {
+                                output.write(buffer, 0, read)
+                                totalRead += read
+                                if (totalBytes > 0) {
+                                    val percent = (100 * totalRead / totalBytes).toInt()
+                                    if (percent != lastPercent) {
+                                        lastPercent = percent
+                                        onProgress(percent)
+                                    }
                                 }
                             }
                         }
                     }
                 }
+
+                if (targetFile.exists()) targetFile.delete()
+                if (!tempFile.renameTo(targetFile)) {
+                    error("Failed to rename temporary APK to target file")
+                }
+
+                // Android 14+ requires dynamically loaded dex files to be read-only
+                targetFile.setReadOnly()
+
+                // Load and instantiate sources
+                loadSourcesFromApk(context, targetFile)
             }
+        }
+    }
 
-            if (targetFile.exists()) targetFile.delete()
-            if (!tempFile.renameTo(targetFile)) {
-                error("Failed to rename temporary APK to target file")
+    suspend fun updateInstalledExtensionIfOutdated(context: Context, pkg: String): ExtensionMeta? {
+        return withContext(Dispatchers.IO) {
+            val meta = fetchAvailableExtensions(context, forceRefresh = false)
+                .firstOrNull { it.pkg == pkg }
+                ?: return@withContext null
+            if (!meta.isInstalled || !meta.hasUpdate || meta.apkUrl.isBlank()) {
+                return@withContext null
             }
+            val result = installExtension(context, meta)
+            if (result.isSuccess) {
+                meta.copy(
+                    isInstalled = true,
+                    installedVersion = meta.version,
+                    hasUpdate = false
+                )
+            } else {
+                null
+            }
+        }
+    }
 
-            // Android 14+ requires dynamically loaded dex files to be read-only
-            targetFile.setReadOnly()
-
-            // Load and instantiate sources
-            loadSourcesFromApk(context, targetFile)
+    suspend fun updateOutdatedExtensions(context: Context): List<ExtensionMeta> {
+        return withContext(Dispatchers.IO) {
+            val outdated = fetchAvailableExtensions(context, forceRefresh = true)
+                .filter { it.isInstalled && it.hasUpdate && it.apkUrl.isNotBlank() }
+            val updated = mutableListOf<ExtensionMeta>()
+            for (ext in outdated) {
+                if (installExtension(context, ext).isSuccess) {
+                    updated.add(
+                        ext.copy(
+                            isInstalled = true,
+                            installedVersion = ext.version,
+                            hasUpdate = false
+                        )
+                    )
+                }
+            }
+            updated
         }
     }
 
     fun uninstallExtension(context: Context, pkg: String): Boolean {
         loadedSources.remove(pkg)
         loadedByApkName.remove("$pkg.apk")
+        sourcePackages.keys
+            .filter { sourcePackages[it] == pkg }
+            .forEach { sourcePackages.remove(it) }
         val file = File(getExtensionsDir(context), "$pkg.apk")
         return if (file.exists()) file.delete() else true
     }
@@ -459,6 +584,7 @@ object ExtensionManager {
 
         loadedSources[pkgInfo.packageName] = catalogueSources
         loadedByApkName[apkFile.name] = catalogueSources
+        catalogueSources.forEach { source -> sourcePackages[source.id] = pkgInfo.packageName }
         return catalogueSources
     }
 }

@@ -1,14 +1,18 @@
 package app.lucy
 
 import app.lucy.data.extension.ExtensionManager
+import app.lucy.data.extension.ExtensionMeta
 import app.lucy.data.source.NetworkClient
 import app.lucy.ui.screens.resolveChapterFromList
+import eu.kanade.tachiyomi.network.inferChromeUserAgent
+import eu.kanade.tachiyomi.network.interceptor.CloudflareChallengeDetector
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.MangasPage
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.model.UpdateStrategy
+import okhttp3.Headers
 import org.junit.Test
 import java.net.InetAddress
 
@@ -124,5 +128,71 @@ class ExtensionManagerCheck {
 
         val byNameAfterUrlRotation = SChapter.create().apply { url = "/stale-1"; name = "Chapter 1" }
         check(resolveChapterFromList(chapters, byNameAfterUrlRotation) === fresh1) { "Expected name fallback after URL rotation" }
+    }
+
+    @Test
+    fun verifyInferredChromeUserAgentRemovesWebViewMarkers() {
+        val raw = "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/AP2A.240905.003; wv) " +
+            "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/124.0.6367.82 Mobile Safari/537.36"
+        val inferred = inferChromeUserAgent(raw)
+        check("; wv" !in inferred) { "WebView marker leaked: $inferred" }
+        check("Version/" !in inferred) { "Version marker leaked: $inferred" }
+        check(inferred.contains("Chrome/124.0.6367.82")) { "Chrome version lost: $inferred" }
+        check(inferred.startsWith("Mozilla/5.0 (Linux; Android 10; K)")) { "Android clause not normalized: $inferred" }
+        check(inferChromeUserAgent(null).contains("Chrome/")) { "Fallback UA missing Chrome" }
+    }
+
+    @Test
+    fun verifyCloudflareChallengeDetection() {
+        val cfHeaders = Headers.Builder()
+            .add("Server", "cloudflare")
+            .add("Content-Type", "text/html; charset=UTF-8")
+            .build()
+        check(
+            CloudflareChallengeDetector.isChallenge(
+                403,
+                Headers.Builder().add("cf-mitigated", "challenge").build(),
+                null,
+            )
+        ) { "cf-mitigated challenge must be detected" }
+        check(
+            CloudflareChallengeDetector.isChallenge(403, cfHeaders, "<title>Just a moment...</title>")
+        ) { "HTML challenge body must be detected" }
+        check(
+            !CloudflareChallengeDetector.isChallenge(
+                403,
+                Headers.Builder()
+                    .add("Server", "cloudflare")
+                    .add("Content-Type", "application/json")
+                    .build(),
+                """{"error":"forbidden"}""",
+            )
+        ) { "JSON 403 should not be treated as a challenge" }
+        check(
+            !CloudflareChallengeDetector.isChallenge(
+                200,
+                Headers.Builder().add("Server", "cloudflare").build(),
+                "Just a moment",
+            )
+        ) { "Successful responses must not be intercepted" }
+    }
+
+    @Test
+    fun verifyExtensionVersionComparison() {
+        check(ExtensionManager.isVersionNewer("1.6.35", "1.6.34")) { "Expected newer patch version" }
+        check(ExtensionManager.isVersionNewer("1.7.0", "1.6.99")) { "Expected newer minor version" }
+        check(!ExtensionManager.isVersionNewer("1.6.35", "1.6.35")) { "Same version is not newer" }
+        check(!ExtensionManager.isVersionNewer("1.6.34", "1.6.35")) { "Older version is not newer" }
+        check(!ExtensionManager.isVersionNewer("1.6.35", null)) { "Unknown installed version is not newer" }
+        val updatedMeta = ExtensionMeta(
+            name = "Example",
+            pkg = "example.pkg",
+            apkUrl = "https://example.invalid/ext.apk",
+            version = "1.6.35",
+            lang = "en",
+        ).copy(isInstalled = true, installedVersion = "1.6.34", hasUpdate = true)
+        check(updatedMeta.versionLabel.contains("installed v1.6.34")) {
+            "Update label should reflect copied state: ${updatedMeta.versionLabel}"
+        }
     }
 }
